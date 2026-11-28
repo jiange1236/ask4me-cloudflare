@@ -1,9 +1,9 @@
 {
-  "name": "ask4me-worker",
+  "name": "ask4me-cloudflare",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "ask4me on Cloudflare Workers: Durable Object per request, DO SQLite storage, ServerChan notifications",
+  "description": "ask4me on Cloudflare Workers: Durable Object per request, DO SQLite, ServerChan + PushPlus notifications",
   "scripts": {
     "build:ui": "node scripts/build-ui.mjs",
     "dev": "npm run build:ui && wrangler dev",
