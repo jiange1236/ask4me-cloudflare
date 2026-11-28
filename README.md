@@ -43,17 +43,31 @@ npm install
 npm --prefix ui install && npm --prefix ui run build   # 生成 ui/dist/*.bundle.js
 npm run build:ui                                        # 拷到 public/static
 
-npx wrangler secret put ASK4ME_API_KEY
-npx wrangler secret put ASK4ME_SERVERCHAN_SENDKEY   # 可选
-npx wrangler secret put ASK4ME_PUSHPLUS_TOKEN       # 可选，两个渠道可同时配
+npx wrangler login
+npx wrangler secret put ASK4ME_API_KEY                  # 必填，客户端用它调用
+npx wrangler secret put ASK4ME_SERVERCHAN_SENDKEY       # 可选
+npx wrangler secret put ASK4ME_PUSHPLUS_TOKEN           # 可选，两个渠道可同时配
 
 npx wrangler deploy
 ```
 
-`wrangler.jsonc` 里已经配好：
+部署成功后终端会打印 `https://ask4me.<你的子域>.workers.dev`。把这个地址和 `ASK4ME_API_KEY` 一起交给调用方（对应 skill 的 `ASK4ME_BASE_URL`）。
+
+**想用自定义域名**：解开 `wrangler.jsonc` 里被注释的 `routes`，改成自己的域名再 deploy：
+
+```jsonc
+"workers_dev": true,
+"routes": [{ "pattern": "ask4me.example.com", "custom_domain": true }],
+```
+
+必须写进配置 —— 用 `wrangler deploy --domain` 临时挂的域名，会在下次 deploy 时被摘掉。
+
+`wrangler.jsonc` 里另外两处关键配置：
 
 - `assets.run_worker_first = ["/v1/*", "/r/*"]` —— 不加的话 `POST /r/{id}/submit`（navigation 请求）可能被静态资源层吃掉；
 - `migrations[].new_sqlite_classes` —— Free 计划只支持 SQLite 后端的 DO，必须用这个字段。
+
+> **凭据只走 `wrangler secret put`。** `.dev.vars`、`public/static/`、`mock-notify.log` 都已在 `.gitignore` 里；不要把手里的 token 写进仓库。
 
 ## 配置
 
