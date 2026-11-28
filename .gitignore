@@ -1,0 +1,10 @@
+node_modules/
+.wrangler/
+.dev.vars
+public/static/
+ui/dist/
+ui/node_modules/
+mock-notify.log
+*.log
+.deploy-key.tmp
+.DS_Store

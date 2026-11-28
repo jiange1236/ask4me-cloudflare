@@ -1,0 +1,14 @@
+# 本地开发用的变量，复制成 .dev.vars（已在 .gitignore 里，不会提交）
+# 这里全都是测试值，不要填真实凭据
+
+ASK4ME_API_KEY=devkey
+
+# 可选：通知渠道（至少配一个，否则每个请求都会立刻返回 notify.failed）
+ASK4ME_SERVERCHAN_SENDKEY=SCTtestkey
+ASK4ME_PUSHPLUS_TOKEN=PPLtesttoken
+
+# 本地跑 test/e2e.mjs 时指向 scripts/mock-notify.mjs，这样不会真的发推送
+ASK4ME_SERVERCHAN_ENDPOINT=http://127.0.0.1:8788
+ASK4ME_PUSHPLUS_ENDPOINT=http://127.0.0.1:8788
+
+ASK4ME_RETENTION_HOURS=24

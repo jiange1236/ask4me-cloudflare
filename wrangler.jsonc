@@ -1,0 +1,39 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "ask4me",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+
+  // 默认走 https://<name>.<subdomain>.workers.dev。
+  // 想用自定义域名就解开下面那行并改成你自己的 —— 必须写进配置，
+  // 用 `wrangler deploy --domain` 临时挂的会在下次 deploy 时被摘掉。
+  "workers_dev": true,
+  // "routes": [{ "pattern": "ask4me.example.com", "custom_domain": true }],
+
+  // /static/* 由 Static Assets 直接命中，不进 Worker；/v1/* 与 /r/* 必须先经过 Worker。
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/v1/*", "/r/*"]
+  },
+
+  "durable_objects": {
+    "bindings": [{ "name": "REQUEST_ROOM", "class_name": "RequestRoom" }]
+  },
+
+  // Free 计划只支持 SQLite 后端的 Durable Object，必须用 new_sqlite_classes
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RequestRoom"] }],
+
+  "observability": { "enabled": true },
+
+  "vars": {
+    "ASK4ME_DEFAULT_EXPIRES_IN_SECONDS": "3600",
+    "ASK4ME_MAX_EXPIRES_IN_SECONDS": "7200",
+    "ASK4ME_SSE_HEARTBEAT_INTERVAL_SECONDS": "15",
+    "ASK4ME_SSE_MAX_CONNECTION_SECONDS": "60",
+    "ASK4ME_MAX_WAIT_SECONDS": "0",
+    "ASK4ME_RETENTION_HOURS": "24",
+    "ASK4ME_E2EE_ENABLED": "false",
+    "ASK4ME_E2EE_KDF_ITERATIONS": "310000"
+  }
+}
