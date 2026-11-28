@@ -24,3 +24,16 @@ jobs:
 
       - name: Unit tests
         run: npm test
+
+      # skill 是零依赖的纯脚本，CI 只做语法检查 + 一条行为断言
+      - name: Skill sanity
+        run: |
+          node --check ask4me/scripts/ask4me.mjs
+          node --check ask4me/scripts/e2ee.mjs
+          node ask4me/scripts/ask4me.mjs version
+          # 缺配置时必须非 0 退出，而不是「自动生成 key 假装能跑」
+          if node ask4me/scripts/ask4me.mjs ask --title x >/dev/null 2>&1; then
+            echo "缺少 ASK4ME_BASE_URL 时应当失败" >&2
+            exit 1
+          fi
+          echo "skill ok"

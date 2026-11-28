@@ -1,30 +1,25 @@
 #!/usr/bin/env node
 /**
- * Ask4Me client for Agent Skills.
+ * Ask4Me client for Agent Skills — 自建 Cloudflare Workers 版适配。
  *
- * Zero dependencies beyond Node 18+ (fetch / node:crypto).
- * Server: multi-user API key + per-request ServerChan notify + optional E2EE.
+ * 零依赖，只需 Node 18+（fetch / node:crypto）。
+ * 与上游 https://github.com/easychen/skills 的差异（都用 `// Fork note:` 标注）：
+ *   1. 没有公共试用服务器：必须显式给 ASK4ME_BASE_URL
+ *   2. 没有邀请码 / keygen：服务端只有一个部署者设置的固定 key
+ *   3. 不强制自带 ServerChan SendKey：通知渠道配在服务端
+ *   4. 不做上游版本检查：装了会把这份适配版覆盖掉
+ *   5. 新增 `doctor` 自检
  */
-import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { preparePayload, decryptResult, deriveKey } from "./e2ee.mjs";
 
-const TRIAL_BASE_URL = "https://ask.app.ft07.com";
-const DEFAULT_BASE_URL = process.env.ASK4ME_BASE_URL || TRIAL_BASE_URL;
-const DEFAULT_INVITE = "askd-2026";
+const DEFAULT_BASE_URL = process.env.ASK4ME_BASE_URL || "";
 const DEFAULT_EXPIRES = 3600;
-const USER_AGENT = "ask4me-skill/1.3.3";
-// Fork note: 本适配版不做上游版本检查。
-// 上游的检查会把用户引导去 `npx skills add easychen/skills`，那会把这份适配版
-// 覆盖回「必须自带 ServerChan SendKey」的原始版本，反而弄坏自建部署。
-const UPDATE_URLS = [];
-const CACHE_DIR = join(homedir(), ".cache", "ask4me");
-const CACHE_FILE = join(CACHE_DIR, "state.json");
+const USER_AGENT = "ask4me-skill/0.2.0";
 const CONFIG_DIR = join(homedir(), ".config", "ask4me");
 const CONFIG_FILE = join(CONFIG_DIR, "config.json");
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 function localVersion() {
   try {
@@ -38,60 +33,51 @@ const LOCAL_VERSION = localVersion();
 
 
 function usage() {
-  process.stderr.write(`Ask4Me client
+  process.stderr.write(`Ask4Me client · 自建 Cloudflare Workers 版
 
 Usage:
-  node scripts/ask4me.mjs create [options]       # zero-config: create & print URL
-  node scripts/ask4me.mjs wait --request-id <id> # wait for the user's submission
-  node scripts/ask4me.mjs keygen [--invite <invite>]
-  node scripts/ask4me.mjs test [options]         # one-shot (needs SendKey)
-  node scripts/ask4me.mjs ask  [options]         # one-shot (needs SendKey)
+  node scripts/ask4me.mjs ask   [options]        # 一步到位：创建 + 等结果（会一直挂着）
+  node scripts/ask4me.mjs create [options]       # 只创建，立刻返回 request_id 和链接
+  node scripts/ask4me.mjs wait --request-id <id> # 等一个已创建请求的结果
+  node scripts/ask4me.mjs doctor                 # 自检：环境变量 / 连通性 / key 是否有效
+  node scripts/ask4me.mjs test   [options]       # 烟测：ask 的预设版（标题/按钮都填好）
   node scripts/ask4me.mjs version
 
-Default trial server: ${TRIAL_BASE_URL}
-Default invite:      ${DEFAULT_INVITE}
-This is a shared trial server. It may be unstable or lose data; self-host for production:
-https://github.com/easychen/ask4me
+必填环境变量:
+  ASK4ME_BASE_URL   wrangler deploy 打印的地址，例如 https://ask4me.example.com
+  ASK4ME_API_KEY    部署者执行 wrangler secret put ASK4ME_API_KEY 时设置的字符串
+                    （本版没有试用服务器，也没有邀请码；自动生成的 key 一定 401）
+
+通知渠道（ServerChan / PushPlus）配在服务端，客户端通常不用管。
 
 Options:
-  --base-url <url>          default: $ASK4ME_BASE_URL or ${DEFAULT_BASE_URL}
-  --api-key <key>           default: $ASK4ME_API_KEY, or auto-generated & saved
-  --invite <invite>         used when auto-generating a key; default ${DEFAULT_INVITE}
-  --notify-sendkey <key>    ServerChan SendKey (required for create/ask)
+  --base-url <url>          default: $ASK4ME_BASE_URL
+  --api-key <key>           default: $ASK4ME_API_KEY
+  --notify-sendkey <key>    临时覆盖 ServerChan SendKey（可选）
   --title <text>            default: 需要你的确认
   --body <text>             default: 请打开链接查看并提交。
-  --mcd <text>              MCD controls (buttons / input)
-  --mcd-file <path>         read MCD from a file
-  --jsonforms <path>        JSON Forms spec file: {schema,uischema,data,submit_label}
-  --jsonforms-file <path>   alias of --jsonforms
-  --expires <seconds>       default: 3600
-  --e2ee-password <pass>    default: $ASK4ME_E2EE_PASSWORD (optional)
-  --no-e2ee                 do not encrypt even if ASK4ME_E2EE_PASSWORD is set
-  --no-update-check         skip the daily GitHub version check
-  --request-id <id>         for wait
-  --timeout <seconds>       wait timeout, default 900
-  --quiet                   suppress progress messages on stderr
-  --json                    accepted for compatibility; output is always JSON
-  -h, --help                show this help
-
-Required setup:
-  export ASK4ME_SERVERCHAN_SENDKEY="SCT..."   # or sctp...
-  # No SendKey? Open https://sct.ftqq.com/ and copy one.
-
-Usage:
-  node scripts/ask4me.mjs ask --title "确认发布" --body "请确认"
-  # one-shot: create + wait
-  node scripts/ask4me.mjs create --title "确认发布" --body "请确认"
-  # -> {"request_id":"...","interaction_url":"...","mode":"notify"}
+  --mcd <text>              MCD 控件（:::buttons / :::input）
+  --mcd-file <path>         从文件读 MCD
+  --jsonforms <path>        JSON Forms 规格文件 {schema,uischema,data,submit_label}
+  --jsonforms-file <path>   --jsonforms 的别名
+  --expires <seconds>       有效期，default: 3600，最小 30
+  --e2ee-password <pass>    default: $ASK4ME_E2EE_PASSWORD（可选）
+  --no-e2ee                 即使设了口令也不加密
+  --request-id <id>         wait 用
+  --timeout <seconds>       wait 的等待上限，default: 900
+  --quiet                   不往 stderr 打进度
+  --json                    兼容参数；输出始终是 JSON
+  -h, --help                显示本帮助
 
 Exit codes:
-  0 submitted, 1 config/HTTP/notify failure, 2 expired or timeout
+  0 已提交 · 1 配置/HTTP/通知失败 · 2 过期或等待超时
 
 Examples:
-  node scripts/ask4me.mjs keygen
-  node scripts/ask4me.mjs create --title "确认发布" --body "请确认" \\
-    --mcd $':::buttons\\n- [OK](ok)\\n- [取消](cancel)\\n:::'
-  node scripts/ask4me.mjs create --title "填个表" --jsonforms ./form.json
+  node scripts/ask4me.mjs doctor
+  node scripts/ask4me.mjs ask --title "确认发布" --body "是否发布 v1.2.3？" --expires 600
+  node scripts/ask4me.mjs ask --title "确认" --mcd $':::buttons\\n- [OK](ok)\\n- [取消](cancel)\\n:::'
+  # Agent 工具超时短的时候用两步：先 create 拿链接，再单独 wait
+  node scripts/ask4me.mjs create --title "确认" && node scripts/ask4me.mjs wait --request-id <id>
 `);
 }
 
@@ -140,12 +126,6 @@ function parseArgs(argv) {
   return out;
 }
 
-function validateInvite(invite) {
-  if (!/^[A-Za-z0-9-]{4,64}$/.test(invite)) {
-    fail("邀请码格式不对：只允许 A-Z a-z 0-9 -，长度 4-64，不能包含下划线。");
-  }
-}
-
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -192,106 +172,6 @@ function readJSONFile(path, label) {
   }
 }
 
-function readCache() {
-  try {
-    return JSON.parse(readFileSync(CACHE_FILE, "utf8"));
-  } catch {
-    return {};
-  }
-}
-
-function writeCache(value) {
-  try {
-    mkdirSync(CACHE_DIR, { recursive: true });
-    writeFileSync(CACHE_FILE, JSON.stringify(value));
-  } catch {
-    // A read-only home is fine; update checks simply won't be throttled.
-  }
-}
-
-function compareVersions(a, b) {
-  const pa = String(a).split(".").map((x) => Number(x) || 0);
-  const pb = String(b).split(".").map((x) => Number(x) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const x = pa[i] || 0;
-    const y = pb[i] || 0;
-    if (x !== y) return x > y ? 1 : -1;
-  }
-  return 0;
-}
-
-async function fetchText(url, timeoutMs = 1500) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const response = await fetch(url, {
-      signal: controller.signal,
-      headers: { "User-Agent": USER_AGENT }
-    });
-    if (!response.ok) return null;
-    return (await response.text()).trim();
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/**
- * Once per day: remind trial users, and check GitHub for a newer skill version.
- * Never fails the request; network errors are ignored.
- */
-async function maybeCheckUpdate(baseUrl, options = {}) {
-  const { test = false, noUpdateCheck = false } = options;
-  const now = Date.now();
-  const cache = readCache();
-  const normalizedBase = String(baseUrl || "").replace(/\/+$/, "");
-  const isTrial = normalizedBase === TRIAL_BASE_URL;
-
-  if (
-    isTrial &&
-    process.env.ASK4ME_NO_TRIAL_NOTICE !== "1" &&
-    (test || now - Number(cache.trial_notice_at || 0) >= DAY_MS)
-  ) {
-    process.stderr.write(
-      "[Ask4Me] 这是公共试用服务器 ask.app.ft07.com：可能不稳定、限流或清理数据，请不要放长期/敏感数据。\n" +
-        "[Ask4Me] 正式使用或遇到问题，请自建独立服务器：https://github.com/easychen/ask4me\n"
-    );
-    cache.trial_notice_at = now;
-  }
-
-  if (process.env.ASK4ME_NO_UPDATE_CHECK === "1" || noUpdateCheck) {
-    writeCache(cache);
-    return;
-  }
-  if (cache.checked_at && now - Number(cache.checked_at) < DAY_MS) {
-    writeCache(cache);
-    return;
-  }
-
-  let latest = null;
-  for (const url of UPDATE_URLS) {
-    const value = await fetchText(url);
-    if (value && /^\d+\.\d+\.\d+$/.test(value)) {
-      latest = value;
-      break;
-    }
-  }
-
-  cache.checked_at = now;
-  if (latest) cache.latest = latest;
-  writeCache(cache);
-
-  if (latest && compareVersions(latest, LOCAL_VERSION) > 0 && cache.notified_version !== latest) {
-    process.stderr.write(
-      `[Ask4Me] 发现 skill 新版本 ${latest}（当前 ${LOCAL_VERSION}）。\n` +
-        "[Ask4Me] 更新：npx skills add easychen/skills --skill ask4me\n"
-    );
-    cache.notified_version = latest;
-    writeCache(cache);
-  }
-}
-
 class HttpError extends Error {
   constructor(status, body) {
     super(`${status} 请求失败：${body || "unknown"}`);
@@ -301,11 +181,20 @@ class HttpError extends Error {
 }
 
 function httpError(status, body) {
+  // Fork note: 自建版没有 429（无多用户配额），401 只意味着 key 不对。
   if (status === 401) {
-    return new Error("401 Unauthorized：API key 无效或邀请码已更换，请重新 keygen。");
+    return new Error(
+      "401 Unauthorized：ASK4ME_API_KEY 不对。用部署者给你的 key（不是自己编的），别用自动生成的那个。"
+    );
   }
-  if (status === 429) {
-    return new Error(`429 配额已满：${body || "请稍后再试"}`);
+  if (status === 403) {
+    return new Error("403 Forbidden：交互链接里的 token 无效或已失效（请求通常已过期）。");
+  }
+  if (status === 410) {
+    return new Error("410 Gone：这个请求已过期。重新发一个，并把 --expires 调大。");
+  }
+  if (status === 503) {
+    return new Error("503 服务瞬时不可用（Durable Object 实例切换）。稍等 1 秒重试一次即可。");
   }
   if (status >= 400 && status < 500) {
     return new HttpError(status, body || "检查参数");
@@ -360,32 +249,27 @@ function loadSavedKey(baseUrl) {
   return "";
 }
 
-function saveSavedKey(baseUrl, apiKey) {
-  try {
-    mkdirSync(CONFIG_DIR, { recursive: true });
-    writeFileSync(
-      CONFIG_FILE,
-      JSON.stringify({ base_url: baseUrl, api_key: apiKey }),
-      { mode: 0o600 }
-    );
-  } catch {
-    // If home is read-only, the caller can still pass ASK4ME_API_KEY.
-  }
-}
-
 function resolveBase(args) {
-  const baseUrl = String(
-    args["base-url"] || process.env.ASK4ME_BASE_URL || DEFAULT_BASE_URL
-  ).replace(/\/+$/, "");
+  const raw = String(args["base-url"] || process.env.ASK4ME_BASE_URL || DEFAULT_BASE_URL).trim();
+  // Fork note: 自建版没有公共试用服务器，地址必须显式给。
+  if (!raw) {
+    fail(
+      "缺少 ASK4ME_BASE_URL。\n" +
+        "填你的 Worker 地址，例如：export ASK4ME_BASE_URL=\"https://ask4me.example.com\"\n" +
+        "（地址在 wrangler deploy 输出里，或自定义域名）"
+    );
+  }
+  const baseUrl = raw.replace(/\/+$/, "");
   if (!/^https?:\/\//i.test(baseUrl)) {
-    fail("--base-url 必须以 http:// 或 https:// 开头。");
+    fail("--base-url / ASK4ME_BASE_URL 必须以 http:// 或 https:// 开头。");
   }
   return baseUrl;
 }
 
 /**
- * Zero-config trial: if no key is configured, generate one with the default
- * invite and persist it in ~/.config/ask4me/config.json (mode 600).
+ * Fork note: 上游在没有 key 时用邀请码自动生成一个并落盘，那是给公共试用服务器用的。
+ * 自建部署只有一个固定 key（ASK4ME_API_KEY secret），生成什么都是 401，
+ * 所以这里直接失败并告诉用户去哪要 key，不做「假装能跑」的处理。
  */
 function resolveApiKey(args, baseUrl) {
   const explicit = String(args["api-key"] || process.env.ASK4ME_API_KEY || "").trim();
@@ -394,16 +278,11 @@ function resolveApiKey(args, baseUrl) {
   const saved = loadSavedKey(baseUrl);
   if (saved) return saved;
 
-  const invite = String(args.invite || process.env.ASK4ME_INVITE || DEFAULT_INVITE).trim();
-  validateInvite(invite);
-  const key = `a4m_${invite}_${randomBytes(16).toString("hex")}`;
-  saveSavedKey(baseUrl, key);
-  process.stderr.write(
-    "[Ask4Me] 已自动生成 key 并保存到 ~/.config/ask4me/config.json（不显示完整 key）。\n" +
-    "[Ask4Me] 注意：自建服务器只接受部署者设置的 ASK4ME_API_KEY。" +
-      "如果随后收到 401，请改用部署者给你的 key。\n"
+  fail(
+    "缺少 ASK4ME_API_KEY。\n" +
+      "向部署者索取部署时设置的 key，然后：export ASK4ME_API_KEY=\"...\"\n" +
+      "（本版没有试用服务和邀请码，自动生成的 key 一定 401）"
   );
-  return key;
 }
 
 function resolveSendkey(args) {
@@ -430,6 +309,15 @@ function resolveConfig(args) {
   return { baseUrl, apiKey, sendkey, e2eePassword: resolveE2EE(args) };
 }
 
+/**
+ * 只在真的传了 SendKey 时才写 notify：空串发过去虽然服务端会回落到自己的配置，
+ * 但请求体里出现 `{serverchan_sendkey: ""}` 容易让人误读成「显式关掉了渠道」。
+ */
+function applyNotify(payload, sendkey) {
+  payload.notify = sendkey ? { serverchan_sendkey: sendkey } : {};
+  return payload;
+}
+
 async function runAsk(args) {
   const { baseUrl, apiKey, sendkey, e2eePassword } = resolveConfig(args);
   const quiet = Boolean(args.quiet);
@@ -437,8 +325,7 @@ async function runAsk(args) {
     if (!quiet) process.stderr.write(message.replace(/\n+$/, "") + "\n");
   };
 
-  let payload = defaultPayload(args);
-  payload.notify = { serverchan_sendkey: sendkey };
+  let payload = applyNotify(defaultPayload(args), sendkey);
 
   let e2eeKey = null;
   if (e2eePassword) {
@@ -617,8 +504,8 @@ async function createOnce({ baseUrl, apiKey, payload }) {
 }
 
 /**
- * Create a request and print {request_id, interaction_url}.
- * No SendKey required: falls back to a web link the Agent can send to the user.
+ * 只创建、不等结果，立刻打印 {request_id, interaction_url}。
+ * 用于「Agent 工具超时比人的回答时间短」的场景：先 create 拿链接，再单独 wait。
  */
 async function createOnly(args) {
   const baseUrl = resolveBase(args);
@@ -627,15 +514,7 @@ async function createOnly(args) {
   const e2eePassword = resolveE2EE(args);
   const quiet = Boolean(args.quiet);
 
-  // Fork note: 同 resolveConfig，SendKey 交给服务端配置即可。
-
-  await maybeCheckUpdate(baseUrl, {
-    test: false,
-    noUpdateCheck: Boolean(args.noUpdateCheck)
-  });
-
-  let payload = defaultPayload(args);
-  payload.notify = { serverchan_sendkey: sendkey };
+  let payload = applyNotify(defaultPayload(args), sendkey);
 
   let e2eeMeta = null;
   if (e2eePassword) {
@@ -657,7 +536,9 @@ async function createOnly(args) {
   process.stdout.write(JSON.stringify(out, null, 2) + "\n");
 
   if (!quiet) {
-    process.stderr.write("已发送 ServerChan 通知；也可以把 interaction_url 发给用户。\n");
+    process.stderr.write(
+      "已创建请求（通知渠道由服务端决定）。也可以把 interaction_url 直接发给用户。\n"
+    );
     process.stderr.write("用户提交后，运行 wait --request-id <request_id> 取结果。\n");
   }
 }
@@ -767,10 +648,129 @@ async function waitOnly(args) {
   }
 }
 
-function keygen(args) {
-  const invite = String(args.invite || process.env.ASK4ME_INVITE || DEFAULT_INVITE).trim();
-  validateInvite(invite);
-  process.stdout.write(`a4m_${invite}_${randomBytes(16).toString("hex")}\n`);
+/**
+ * Fork note: 上游的 keygen 是给公共试用服务器生成邀请码 key 的。
+ * 自建版没有这回事，直接说清楚，免得用户拿着假 key 去撞 401。
+ */
+function keygen() {
+  fail(
+    "本版没有 keygen。\n" +
+      "自建服务端只有一个固定 key：部署者执行 `wrangler secret put ASK4ME_API_KEY` 时设置的那个。\n" +
+      "向部署者索取后：export ASK4ME_API_KEY=\"...\""
+  );
+}
+
+/** 自检：查环境变量、连通性、key 是否有效。探测本身不创建请求、不发通知。 */
+async function doctor() {
+  const rows = [];
+  const add = (name, ok, detail = "", hint = "") => rows.push({ name, ok, detail, hint });
+
+  const nodeMajor = Number(process.versions.node.split(".")[0]);
+  add("Node.js ≥ 18", nodeMajor >= 18, process.version);
+
+  const baseUrl = String(process.env.ASK4ME_BASE_URL || "").trim().replace(/\/+$/, "");
+  add(
+    "ASK4ME_BASE_URL 已设置",
+    baseUrl !== "",
+    baseUrl || "（空）",
+    'export ASK4ME_BASE_URL="https://你的-worker地址"'
+  );
+
+  let apiKey = String(process.env.ASK4ME_API_KEY || "").trim();
+  if (!apiKey && baseUrl) apiKey = loadSavedKey(baseUrl);
+  add(
+    "ASK4ME_API_KEY 已设置",
+    apiKey !== "",
+    apiKey ? `已设置（${apiKey.length} 字符，不显示）` : "（空）",
+    '向部署者索取后 export ASK4ME_API_KEY="..."'
+  );
+
+  let reachable = false;
+  let reachDetail = "跳过（地址未设置）";
+  if (baseUrl) {
+    try {
+      const res = await fetch(`${baseUrl}/`, {
+        method: "GET",
+        redirect: "manual",
+        headers: { "User-Agent": USER_AGENT },
+        signal: AbortSignal.timeout(10_000)
+      });
+      reachable = true;
+      reachDetail = `GET / → HTTP ${res.status}`;
+    } catch (err) {
+      reachDetail = `连接失败：${err?.cause?.code || err?.message || err}`;
+    }
+  }
+  add(
+    "地址可达",
+    reachable,
+    reachDetail,
+    "检查拼写 / 域名是否挂上 / 本机网络（*.workers.dev 在部分网络下会被 RST，换自定义域名）"
+  );
+
+  if (reachable && apiKey) {
+    // 故意发畸形 JSON：鉴权在解析之前，所以 400 就说明 key 过了，且不会建请求。
+    try {
+      const res = await fetch(`${baseUrl}/v1/ask`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+          "User-Agent": USER_AGENT
+        },
+        body: "{",
+        signal: AbortSignal.timeout(10_000)
+      });
+      const st = res.status;
+      if (st === 400) {
+        add("API key 有效", true, "400（预期的请求体校验失败 → 鉴权已通过）");
+      } else if (st === 401) {
+        add("API key 有效", false, "401 unauthorized", "key 不对，向部署者重新索取");
+      } else if (st === 500) {
+        add(
+          "API key 有效",
+          false,
+          "500 — 服务端没配 ASK4ME_API_KEY",
+          "让部署者执行：wrangler secret put ASK4ME_API_KEY"
+        );
+      } else {
+        add("API key 有效", st >= 200 && st < 300, `HTTP ${st}`);
+      }
+    } catch (err) {
+      add("API key 有效", false, `探测失败：${err?.message || err}`);
+    }
+  } else {
+    add("API key 有效", false, "跳过（地址不可达或 key 未设置）");
+  }
+
+  // 中文字符占两列，padEnd 会算错，自己按显示宽度对齐
+  const width = (text) =>
+    [...String(text)].reduce(
+      (n, ch) =>
+        n +
+        (/[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]/.test(
+          ch
+        )
+          ? 2
+          : 1),
+      0
+    );
+  for (const row of rows) {
+    const mark = row.ok ? "✔" : "✘";
+    const pad = " ".repeat(Math.max(1, 22 - width(row.name)));
+    process.stdout.write(`${mark} ${row.name}${pad}${row.detail}\n`);
+    if (!row.ok && row.hint) process.stdout.write(`  ↳ ${row.hint}\n`);
+  }
+
+  const failed = rows.filter((row) => !row.ok);
+  if (failed.length === 0) {
+    process.stdout.write(
+      "\n全部通过。下一步：node scripts/ask4me.mjs ask --title \"连通性测试\" --expires 120\n"
+    );
+    return;
+  }
+  process.stdout.write(`\n${failed.length} 项未通过，先修上面带 ↳ 的提示。\n`);
+  process.exitCode = 1;
 }
 
 async function main() {
@@ -789,8 +789,12 @@ async function main() {
     process.stdout.write(LOCAL_VERSION + "\n");
     return;
   }
+  if (command === "doctor") {
+    await doctor();
+    return;
+  }
   if (command === "keygen") {
-    keygen(args);
+    keygen();
     return;
   }
   if (command === "create") {
@@ -802,13 +806,6 @@ async function main() {
     return;
   }
   if (command === "ask" || command === "test") {
-    const baseUrl = String(
-      args["base-url"] || process.env.ASK4ME_BASE_URL || DEFAULT_BASE_URL
-    ).replace(/\/+$/, "");
-    await maybeCheckUpdate(baseUrl, {
-      test: command === "test",
-      noUpdateCheck: Boolean(args.noUpdateCheck)
-    });
     if (command === "test") {
       args.title = args.title || "Ask4Me 配置测试";
       args.body = args.body || "收到请点 OK，确认 Ask4Me 链路正常。";

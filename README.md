@@ -164,7 +164,7 @@ Free 计划的 Durable Object 额度（每天 UTC 0 点重置）：
 「问一下我 / 让他确认 / 发个审批 / 收集表单」这类需求，Agent 会发请求、等你手机点按钮、再拿结果继续干活。
 
 ```bash
-npx skills add <you>/ask4me-cloudflare --skill ask4me
+npx skills add jiange1236/ask4me-cloudflare --skill ask4me
 ```
 
 装完只需两个变量：
@@ -174,7 +174,18 @@ export ASK4ME_BASE_URL="https://ask4me.<你的子域>.workers.dev"
 export ASK4ME_API_KEY="<部署时设置的 key>"
 ```
 
-它是上游 [easychen/skills](https://github.com/easychen/skills) 的适配版，只改了三处（不检查上游版本、SendKey 不再强制、自动生成 key 时提示自建语义），差异与同步方式见 `ask4me/README.md`。
+先跑自检确认这两样都对得上：
+
+```bash
+node ask4me/scripts/ask4me.mjs doctor
+```
+
+Agent 侧有两种等待方式：`ask`（一步到位，会一直挂着）和 `create` + `wait`（工具超时短时用，先拿链接再分次等）。
+控件语法、JSON Forms、E2EE、排错表都在 [`ask4me/SKILL.md`](ask4me/SKILL.md)；
+不想用 Node 就用 [`ask4me/references/http-api.md`](ask4me/references/http-api.md) 里的裸 `curl`。
+
+它是上游 [easychen/skills](https://github.com/easychen/skills) 的适配版，改动五处（去试用服务器、去邀请码/keygen、缺 key 直接报错、SendKey 不再强制、去上游版本检查）+ 新增 `doctor`。
+差异与同步方式见 [`ask4me/README.md`](ask4me/README.md)。
 
 ## 目录
 
@@ -195,7 +206,11 @@ test/unit.test.ts        纯函数单测（含上游 e2ee 测试向量）
 test/pushplus.test.ts    PushPlus 响应映射与截断
 test/e2e.mjs             端到端验收（81 项断言）
 
-ask4me/                  配套客户端 skill（SKILL.md + 客户端脚本）
+ask4me/                  配套客户端 skill
+  SKILL.md               agent 读的说明书
+  references/http-api.md 裸 HTTP 等价写法（不用 Node）
+  scripts/ask4me.mjs     客户端本体（含 doctor 自检）
+  scripts/e2ee.mjs       E2EE 编解码
 ui/                      上游前端源码，构建成两个 IIFE bundle
 ```
 
